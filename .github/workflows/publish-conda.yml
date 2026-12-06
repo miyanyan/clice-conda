@@ -1,0 +1,100 @@
+name: Package stable clice
+
+on:
+  schedule:
+    - cron: "23 5 * * *"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Stable tag, or leave blank for the latest stable release
+        type: string
+      build_number:
+        description: Conda build number for this upstream version
+        type: number
+        default: 0
+      publish:
+        description: Upload tested packages to prefix.dev
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: package-stable-clice
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      version: ${{ steps.plan.outputs.version }}
+      build: ${{ steps.plan.outputs.build }}
+      epoch: ${{ steps.plan.outputs.epoch }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - id: plan
+        name: Select stable release packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          BUILD_NUMBER: ${{ inputs.build_number }}
+          PREFIX_CHANNEL: ${{ vars.PREFIX_CHANNEL }}
+          PUBLISH: ${{ github.event_name == 'schedule' || inputs.publish }}
+        run: python3 scripts/plan_release.py
+
+  package:
+    needs: resolve
+    if: needs.resolve.outputs.matrix != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.resolve.outputs.matrix) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: prefix-dev/rattler-build-action@v0.2.39
+        env:
+          CLICE_VERSION: ${{ needs.resolve.outputs.version }}
+          CLICE_BUILD_NUMBER: ${{ needs.resolve.outputs.build }}
+          SOURCE_DATE_EPOCH: ${{ needs.resolve.outputs.epoch }}
+          CLICE_ARCHIVE_URL: ${{ matrix.url }}
+          CLICE_ARCHIVE_SHA256: ${{ matrix.sha256 }}
+        with:
+          rattler-build-version: v0.76.1
+          recipe-path: packaging/conda/recipe.yaml
+          build-args: --target-platform ${{ matrix.subdir }} --test native-and-emulated
+          upload-artifact: false
+      - uses: actions/upload-artifact@v7
+        with:
+          name: conda-${{ matrix.subdir }}
+          path: output/${{ matrix.subdir }}/*.conda
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    needs: package
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.publish)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: conda-*
+          path: dist
+      - uses: prefix-dev/rattler-build-action@v0.2.39
+        with:
+          setup-only: true
+          rattler-build-version: v0.76.1
+      - name: Upload to the personal channel
+        env:
+          PREFIX_CHANNEL: ${{ vars.PREFIX_CHANNEL }}
+        run: rattler-build upload prefix --channel "$PREFIX_CHANNEL" dist/*/*.conda
