@@ -7,7 +7,7 @@ import subprocess
 from datetime import datetime
 from urllib.error import HTTPError
 from urllib.parse import quote
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 
 
 UPSTREAM = "clice-io/clice"
@@ -23,8 +23,9 @@ PLATFORMS = [
 
 def is_published(channel, subdir, version, build):
     url = f"https://prefix.dev/{quote(channel)}/{subdir}/repodata.json"
+    request = Request(url, headers={"User-Agent": "clice-conda/1.0 (https://github.com/miyanyan/clice-conda)"})
     try:
-        with urlopen(url, timeout=30) as response:
+        with urlopen(request, timeout=30) as response:
             records = json.load(response).get("packages.conda", {})
     except HTTPError as error:
         if error.code == 404:  # A new channel can have no index for this platform yet.
